@@ -18,7 +18,7 @@ const directory = await mkdtemp(join(tmpdir(), 'jco-plan-bench-'));
 const rounds = Number(process.env.ROUNDS ?? 9);
 const chunkDelay = Number(process.env.CHUNK_DELAY_MS ?? 2);
 const fixtures = ['counter', 'code'];
-const modes = ['aot', 'plan', 'buffered', 'stream'];
+const modes = ['aot', 'plan', 'buffered', 'stream', 'stream-js'];
 // Generated bindings in the browser need the release bindgen: `pnpm build:release` in jco-transpile
 const withBindgen = process.env.BENCH_BINDGEN === '1';
 if (withBindgen) {
@@ -230,7 +230,7 @@ async function measure(browser, address, fixture, mode, warm) {
         return await page.evaluate(
             async ({ fixture, mode, warm }) => {
                 const base = new URL('/' + fixture + '/', location.href);
-                const streamed = ['buffered', 'stream', 'bindgen'].includes(mode);
+                const streamed = ['buffered', 'stream', 'stream-js', 'bindgen'].includes(mode);
                 const entry = mode === 'aot' ? base + 'aot.js' : streamed ? '/stream.js' : '/' + mode + '.js';
                 if (warm) {
                     await import(entry);
@@ -258,7 +258,8 @@ async function measure(browser, address, fixture, mode, warm) {
                     );
                 }
                 const { run } = await import(entry);
-                const value = await run(input, compile, mode === 'buffered', mode !== 'bindgen');
+                const bindingPlan = mode === 'bindgen' ? false : mode === 'stream-js' ? { decoder: 'js' } : true;
+                const value = await run(input, compile, mode === 'buffered', bindingPlan);
                 const elapsed = performance.now() - start;
                 await new Promise((resolve) => setTimeout(resolve, 0));
                 const resources = performance
