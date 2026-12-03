@@ -117,3 +117,110 @@ describe('streaming: binding plans', () => {
         expect(jsName('v2-api')).toBe('v2Api');
     });
 });
+
+/** The plan the decoder component builds, or undefined where it rejects the component. */
+async function componentPlan(bytes: Uint8Array) {
+    const { bindingPlan } = await import('../../vendor/binding-plan-decoder.js');
+    const decoder = new bindingPlan.Decoder();
+    try {
+        decoder.push(bytes);
+        return decoder.finish();
+    } catch {
+        return undefined;
+    } finally {
+        decoder[Symbol.dispose]();
+    }
+}
+
+const PLANNED = {
+    counter: COUNTER,
+    // A synthetic core instance renames an export between modules
+    synthetic: `(component
+        (core module $provider (func (export "value") (result i32) i32.const 42))
+        (core instance $instance (instantiate $provider))
+        (alias core export $instance "value" (core func $value))
+        (core instance $namespace (export "renamed" (func $value)))
+        (core module $consumer (import "host" "renamed" (func (result i32))))
+        (core instance (instantiate $consumer (with "host" (instance $namespace))))
+        (type $read (func (result s32)))
+        (func (export "read") (type $read) (canon lift (core func $value)))
+        (export "again" (func 0)))`,
+    // Memories, tables and globals are linked between modules too
+    shared: `(component
+        (core module $a (memory (export "m") 1 2) (table (export "t") 1 funcref) (global (export "g") i32 (i32.const 7))
+            (func (export "f") (result i32) i32.const 1))
+        (core instance $a (instantiate $a))
+        (core module $b (import "a" "m" (memory 1)) (import "a" "t" (table 1 funcref)) (import "a" "g" (global i32))
+            (func (export "get") (result i32) global.get 0))
+        (core instance $b (instantiate $b (with "a" (instance $a))))
+        (func (export "get") (result s32) (canon lift (core func $b "get"))))`,
+};
+
+const UNPLANNED = {
+    import: WITH_IMPORT,
+    nested: `(component (component (core module)))`,
+    string: `(component
+        (core module $m (memory (export "memory") 1)
+            (func (export "f") (result i32) i32.const 0)
+            (func (export "realloc") (param i32 i32 i32 i32) (result i32) i32.const 0))
+        (core instance $i (instantiate $m))
+        (alias core export $i "memory" (core memory $memory))
+        (func (export "f") (result string) (canon lift (core func $i "f") (memory $memory))))`,
+    params: `(component
+        (core module $m (func (export "f") (param i32) (result i32) local.get 0))
+        (core instance $i (instantiate $m))
+        (func (export "f") (param "x" s32) (result s32) (canon lift (core func $i "f"))))`,
+    unsigned: `(component
+        (core module $m (func (export "f") (result i32) i32.const 0))
+        (core instance $i (instantiate $m))
+        (func (export "f") (result u32) (canon lift (core func $i "f"))))`,
+};
+
+// Only function and primitive types are read: other type definitions have no plan
+// in JavaScript, although the decoder component plans around them
+const UNREAD_TYPE = `(component
+    (type (record (field "a" s32)))
+    (core module $m (func (export "f") (result i32) i32.const 0))
+    (core instance $i (instantiate $m))
+    (func (export "f") (result s32) (canon lift (core func $i "f"))))`;
+
+describe('streaming: JavaScript plan decoder', () => {
+    test.each(Object.keys(PLANNED))('builds the plan the decoder component builds (%s)', async (name) => {
+        const { decodePlan } = await import('../../src/streaming/plan-decoder.js');
+        const bytes = await parse(PLANNED[name as keyof typeof PLANNED]);
+        const plan = decodePlan(bytes);
+        expect(plan).toBeDefined();
+        expect(plan).toEqual(await componentPlan(bytes));
+    });
+
+    test.each(Object.keys(UNPLANNED))('has no plan where the decoder component has none (%s)', async (name) => {
+        const { decodePlan } = await import('../../src/streaming/plan-decoder.js');
+        const bytes = await parse(UNPLANNED[name as keyof typeof UNPLANNED]);
+        expect(await componentPlan(bytes)).toBeUndefined();
+        expect(decodePlan(bytes)).toBeUndefined();
+    });
+
+    test('declines type definitions it does not read', async () => {
+        const { decodePlan } = await import('../../src/streaming/plan-decoder.js');
+        const bytes = await parse(UNREAD_TYPE);
+        expect(await componentPlan(bytes)).toBeDefined();
+        expect(decodePlan(bytes)).toBeUndefined();
+    });
+
+    test('loadComponent runs a component from the plan it builds', async () => {
+        const bytes = await parse(COUNTER);
+        const component = await loadComponent(chunked(bytes, 7), {
+            runtime: RUNTIME,
+            bindingPlan: { decoder: 'js' },
+            cache: untouchedCache,
+        });
+        expect(component.bindingPlan).toBe(true);
+        await checkCounter(component);
+
+        const fallback = await loadComponent(await parse(WITH_IMPORT), {
+            runtime: RUNTIME,
+            bindingPlan: { decoder: 'js' },
+        });
+        expect(fallback.bindingPlan).toBe(false);
+    });
+});
