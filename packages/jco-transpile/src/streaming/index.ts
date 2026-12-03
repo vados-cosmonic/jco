@@ -25,7 +25,7 @@
 
 import { bindgenOptions } from '../bindgen-options.js';
 import type { TranspilationOptions } from '../transpile.js';
-import { PlanDecoder, preparePlan } from './plan.js';
+import { loadPlanDecoderJs, PlanDecoder, preparePlan } from './plan.js';
 import { readChunks, streamComponent } from './stream.js';
 import type { ComponentSource, StreamOptions, StreamedModule } from './stream.js';
 
@@ -109,8 +109,12 @@ export interface LoadComponentOptions extends StreamOptions {
      * the download, so the bindgen is never imported. Plans describe components
      * without imports or nested components whose exports are synchronous
      * `func() -> s32`; any other component gets generated bindings.
+     *
+     * `{ decoder: 'js' }` builds the plan in JavaScript once the component has
+     * arrived, rather than with the decoder component (experimental). Core
+     * modules are then validated by the engine as it compiles them.
      */
-    bindingPlan?: boolean;
+    bindingPlan?: boolean | { decoder?: 'component' | 'js' };
 }
 
 /** The module of generated bindings. */
@@ -156,8 +160,14 @@ export async function loadComponent(
     source: ComponentSource,
     options: LoadComponentOptions = {},
 ): Promise<StreamingComponent> {
-    // With a binding plan, the decoder reads the same chunks as the stream
-    const decoder = options.bindingPlan ? new PlanDecoder() : undefined;
+    // With a binding plan, the decoder component reads the same chunks as the
+    // stream; the JavaScript decoder reads the whole component once it has arrived.
+    const planDecoder = options.bindingPlan
+        ? (typeof options.bindingPlan === 'object' && options.bindingPlan.decoder) || 'component'
+        : undefined;
+    const decoder = planDecoder === 'component' ? new PlanDecoder() : undefined;
+    const decodeJs = planDecoder === 'js' ? loadPlanDecoderJs() : undefined;
+    decodeJs?.catch(() => {});
     const stream = streamComponent(decoder ? decoder.tap(readChunks(source, options.signal)) : source, options);
     let bytes: Uint8Array;
     try {
@@ -168,7 +178,7 @@ export async function loadComponent(
         throw error;
     }
 
-    const plan = await decoder?.finish();
+    const plan = decodeJs ? (await decodeJs)(bytes) : await decoder?.finish();
     const create = plan && (await preparePlan(plan, stream.modules));
     options.signal?.throwIfAborted();
     if (plan && create) {

@@ -46,6 +46,17 @@ function loadExecutor(): Promise<typeof import('../../vendor/binding-plan.js')> 
 }
 
 /**
+ * Load the JavaScript plan decoder, which reads a whole component at once,
+ * and the executor alongside it.
+ *
+ * @returns a function decoding a component's plan, or undefined if it has none
+ */
+export function loadPlanDecoderJs(): Promise<(bytes: Uint8Array) => BindingPlan | undefined> {
+    loadExecutor().catch(() => {});
+    return import('./plan-decoder.js').then(({ decodePlan }) => decodePlan);
+}
+
+/**
  * Decodes a binding plan from the chunks of a component as they arrive.
  *
  * The decoder is loaded alongside the download; chunks that arrive before it
