@@ -1,0 +1,37 @@
+/// Incremental input for a version-one component binding plan.
+interface binding-plan {
+  record core-export {
+    %instance: u32,
+    name: string,
+  }
+
+  record core-instance {
+    %module: u32,
+    args: list<core-export>,
+  }
+
+  record lifted-function {
+    name: string,
+    source: core-export,
+  }
+
+  record plan {
+    version: u32,
+    modules: list<string>,
+    instances: list<core-instance>,
+    lift-s32: list<lifted-function>,
+  }
+
+  /// One binary component per resource. A decoding error terminates the session.
+  resource decoder {
+    constructor();
+    /// Validate the next chunk of the component and record its links.
+    push: func(bytes: list<u8>) -> result<_, string>;
+    /// Signal outer EOF, validate the remaining input and take the plan once.
+    finish: func() -> result<plan, string>;
+  }
+}
+
+world binding-plan-decoder {
+  export binding-plan;
+}
