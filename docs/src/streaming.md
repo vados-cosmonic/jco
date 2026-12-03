@@ -94,6 +94,16 @@ to instantiate the core modules and which core functions the exports lift. Jco s
 `@bytecodealliance/jco-cm-runtime` alongside the decoder. It instantiates the plan from the modules
 compiled during the download, so the bindgen is never imported.
 
+With `bindingPlan: { decoder: 'js' }`, the plan is built in JavaScript once the component has
+arrived, instead of by the decoder component (about 2 KB gzipped, against 220 KB). It reads only the
+sections a plan describes, and leaves validating core modules to the engine as it compiles them. It
+declines a few components the decoder component plans, such as those defining types other than
+functions and primitives; those get generated bindings.
+
+```js
+const component = await loadComponent(fetch('/counter.wasm'), { bindingPlan: { decoder: 'js' } });
+```
+
 > [!WARNING]
 > Plans are experimental and describe few components so far: those without imports or nested
 > components, whose exports are synchronous `func() -> s32`. Any other component (or an invalid one)
