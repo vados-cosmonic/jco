@@ -2,19 +2,49 @@ import { suite, test, assert } from "vitest";
 
 const symbolDispose = Symbol.dispose || Symbol.for("dispose");
 
+/**
+ * Run `body` and return the reasons of its tracked promises that were reported as unhandled.
+ *
+ * `unhandledRejection` is process-wide and these tests run concurrently, so only promises
+ * passed to `track` count. Tracking a promise does not mark it as handled.
+ */
+async function collectUnhandledRejections(
+    body: (track: <T extends Promise<unknown>>(promise: T) => T) => Promise<void>,
+): Promise<unknown[]> {
+    const tracked = new Set<Promise<unknown>>();
+    const rejections: unknown[] = [];
+    const onUnhandledRejection = (reason: unknown, promise: Promise<unknown>) => {
+        if (tracked.has(promise)) {
+            rejections.push(reason);
+        }
+    };
+    process.on("unhandledRejection", onUnhandledRejection);
+    try {
+        await body((promise) => {
+            tracked.add(promise);
+            return promise;
+        });
+        // Node dispatches unhandledRejection after the current microtask queue drains.
+        await new Promise((resolve) => setTimeout(resolve, 10));
+    } finally {
+        process.off("unhandledRejection", onUnhandledRejection);
+    }
+    return rejections;
+}
+
 suite("Browser I/O", () => {
-    test("pollList throws on empty list", async () => {
+    test.concurrent("pollList throws on empty list", async () => {
         const { poll } = await import("../../src/browser/io.js");
         assert.throws(() => poll.poll([]), /empty/);
     });
 
-    test("pollList throws on list exceeding u32 range", async () => {
+    test.concurrent("pollList throws on list exceeding u32 range", async () => {
         const { poll } = await import("../../src/browser/io.js");
         const fakeList = { length: 0x100000000 } as any;
         assert.throws(() => poll.poll(fakeList), /u32/);
     });
 
-    test("pollables can be reused across readiness generations", async () => {
+    test.concurrent("pollables can be reused across readiness generations", async () => {
         const { pollableCreate } = await import("../../src/browser/io.js");
         let ready = false;
         let waits = 0;
@@ -43,7 +73,7 @@ suite("Browser I/O", () => {
         await second;
     });
 
-    test("poll reuses pollables and returns ready indices in input order", async () => {
+    test.concurrent("poll reuses pollables and returns ready indices in input order", async () => {
         const { poll, pollableCreate } = await import("../../src/browser/io.js");
         let firstReady = false;
         let secondReady = true;
@@ -72,7 +102,7 @@ suite("Browser I/O", () => {
         assert.deepStrictEqual(await final, new Uint32Array([1]));
     });
 
-    test("browser streams validate u64 lengths and write permits", async () => {
+    test.concurrent("browser streams validate u64 lengths and write permits", async () => {
         const { inputStreamCreate, outputStreamCreate } = await import("../../src/browser/io.js");
         const input = inputStreamCreate({ blockingRead: () => new Uint8Array() });
         assert.throws(() => input.read(-1n), /valid u64/);
@@ -88,7 +118,7 @@ suite("Browser I/O", () => {
         assert.throws(() => output.blockingWriteZeroesAndFlush(4097n), /at most 4096/);
     });
 
-    test("browser blocking stream fallbacks flush and accept external pollables", async () => {
+    test.concurrent("browser blocking stream fallbacks flush and accept external pollables", async () => {
         const { inputStreamCreate, outputStreamCreate } = await import("../../src/browser/io.js");
         const events: string[] = [];
         const output = outputStreamCreate({
@@ -108,7 +138,7 @@ suite("Browser I/O", () => {
         (input as any)[symbolDispose]();
     });
 
-    test("dropping browser streams disposes handlers exactly once", async () => {
+    test.concurrent("dropping browser streams disposes handlers exactly once", async () => {
         const { outputStreamCreate } = await import("../../src/browser/io.js");
         let drops = 0;
         const output = outputStreamCreate({ write() {}, drop: () => drops++ });
@@ -123,7 +153,7 @@ suite("Browser I/O", () => {
         }
     });
 
-    test("dropping resources wakes blocked child pollables", async () => {
+    test.concurrent("dropping resources wakes blocked child pollables", async () => {
         const { inputStreamCreate, poll, pollableCreate } = await import("../../src/browser/io.js");
         const input = inputStreamCreate({
             blockingRead: () => new Uint8Array(),
@@ -150,7 +180,7 @@ suite("Browser I/O", () => {
         assert.match(error?.message ?? "", /parent resource has been disposed/);
     });
 
-    test("disposal resolves (not rejects) the in-flight wait after repeated block() cycles", async () => {
+    test.concurrent("disposal resolves (not rejects) the in-flight wait after repeated block() cycles", async () => {
         const { pollableCreate } = await import("../../src/browser/io.js");
         let ready = false;
         let resolveWait!: () => void;
@@ -181,7 +211,7 @@ suite("Browser I/O", () => {
         assert.match(error?.message ?? "", /pollable has been disposed/);
     });
 
-    test("poll() does not throw when a sibling pollable is disposed before the deferred ready re-check", async () => {
+    test.concurrent("poll() does not throw when a sibling pollable is disposed before the deferred ready re-check", async () => {
         const { poll, pollableCreate } = await import("../../src/browser/io.js");
         // A ready pollable takes the setTimeout-deferred re-check path.
         const ready = pollableCreate({ ready: () => true, wait: () => Promise.resolve() });
@@ -196,13 +226,9 @@ suite("Browser I/O", () => {
         assert.deepStrictEqual(Array.from(indices), [0]);
     });
 
-    test("a sustained burst of concurrent waiters does not flood unhandled rejections on disposal", async () => {
+    test.concurrent("a sustained burst of concurrent waiters does not flood unhandled rejections on disposal", async () => {
         const { pollableCreate } = await import("../../src/browser/io.js");
-
-        const rejections: unknown[] = [];
-        const onUnhandledRejection = (reason: unknown) => rejections.push(reason);
-        process.on("unhandledRejection", onUnhandledRejection);
-        try {
+        const rejections = await collectUnhandledRejections(async (track) => {
             const waiters = Array.from({ length: 20 }, () => {
                 let ready = false;
                 let resolveWait: (() => void) | undefined;
@@ -213,7 +239,11 @@ suite("Browser I/O", () => {
                             resolveWait = resolve;
                         }),
                 });
-                return { pollable, getResolve: () => resolveWait, setReady: (v: boolean) => (ready = v) };
+                return {
+                    pollable,
+                    getResolve: () => resolveWait,
+                    setReady: (v: boolean) => (ready = v),
+                };
             });
 
             for (let cycle = 0; cycle < 50; cycle++) {
@@ -230,47 +260,32 @@ suite("Browser I/O", () => {
 
             const pending = waiters.map((w) => {
                 w.setReady(false);
-                return w.pollable.block();
+                return track(w.pollable.block() as unknown as Promise<void>);
             });
             for (const w of waiters) {
                 (w.pollable as any)[symbolDispose]();
             }
             await Promise.all(pending);
-
-            // Node dispatches unhandledRejection after the current microtask queue drains.
-            await new Promise((resolve) => setTimeout(resolve, 10));
-        } finally {
-            process.off("unhandledRejection", onUnhandledRejection);
-        }
+        });
         assert.deepStrictEqual(rejections, []);
     });
 
-    const collectUnhandledRejections = async (body: () => Promise<void>) => {
-        const rejections: unknown[] = [];
-        const onUnhandledRejection = (reason: unknown) => rejections.push(reason);
-        process.on("unhandledRejection", onUnhandledRejection);
-        try {
-            await body();
-            await new Promise((resolve) => setTimeout(resolve, 10));
-        } finally {
-            process.off("unhandledRejection", onUnhandledRejection);
-        }
-        return rejections;
-    };
-
-    test("disposing a pollable whose block() promise nobody awaits reports no unhandled rejection", async () => {
+    test.concurrent("disposing a pollable whose block() promise nobody awaits reports no unhandled rejection", async () => {
         const { pollableCreate } = await import("../../src/browser/io.js");
-        const rejections = await collectUnhandledRejections(async () => {
-            const pollable = pollableCreate({ ready: () => false, wait: () => new Promise<void>(() => {}) });
-            pollable.block();
+        const rejections = await collectUnhandledRejections(async (track) => {
+            const pollable = pollableCreate({
+                ready: () => false,
+                wait: () => new Promise<void>(() => {}),
+            });
+            track(pollable.block() as unknown as Promise<void>);
             (pollable as any)[symbolDispose]();
         });
         assert.deepStrictEqual(rejections, []);
     });
 
-    test("disposing the losing pollables of a poll() race reports no unhandled rejection", async () => {
+    test.concurrent("disposing the losing pollables of a poll() race reports no unhandled rejection", async () => {
         const { poll, pollableCreate } = await import("../../src/browser/io.js");
-        const rejections = await collectUnhandledRejections(async () => {
+        const rejections = await collectUnhandledRejections(async (track) => {
             let resolveWinner!: () => void;
             let winnerReady = false;
             const winner = pollableCreate({
@@ -281,6 +296,10 @@ suite("Browser I/O", () => {
                 pollableCreate({ ready: () => false, wait: () => new Promise<void>(() => {}) }),
             );
             const result = Promise.resolve(poll.poll([winner, ...losers]));
+            // block() returns the in-flight wait that poll() is racing.
+            for (const loser of losers) {
+                track(loser.block() as unknown as Promise<void>);
+            }
             winnerReady = true;
             resolveWinner();
             assert.deepStrictEqual(Array.from(await result), [0]);
@@ -291,7 +310,7 @@ suite("Browser I/O", () => {
         assert.deepStrictEqual(rejections, []);
     });
 
-    test("poll() resolves with no ready indices when every pollable is disposed mid-wait", async () => {
+    test.concurrent("poll() resolves with no ready indices when every pollable is disposed mid-wait", async () => {
         const { poll, pollableCreate } = await import("../../src/browser/io.js");
         const pollables = Array.from({ length: 3 }, () =>
             pollableCreate({ ready: () => false, wait: () => new Promise<void>(() => {}) }),
@@ -306,7 +325,7 @@ suite("Browser I/O", () => {
         }
     });
 
-    test("a rejection from the source wait still rejects block()", async () => {
+    test.concurrent("a rejection from the source wait still rejects block()", async () => {
         const { pollableCreate } = await import("../../src/browser/io.js");
         const pollable = pollableCreate({
             ready: () => false,
