@@ -3,11 +3,15 @@ const os = require('node:os');
 const path = require('node:path');
 const { afterEach, beforeEach, test } = require('node:test');
 const assert = require('node:assert/strict');
+const { setImmediate } = require('node:timers/promises');
 
 const { Dir } = require('..');
 
 /** A path leading outside of a directory is refused with this error. */
 const ESCAPE = { code: 'EPERM' };
+
+/** A time to set. Windows stores times in units of 100 ns. */
+const PRECISE_TIME = process.platform === 'win32' ? 1_234_567_890_123_456_700n : 1_234_567_890_123_456_789n;
 
 /** Layout: `<root>/sandbox` is opened as `dir`, and `<root>/outside` must stay unreachable. */
 let root;
@@ -156,8 +160,8 @@ test('creates, reads and follows symlinks', symlinks, async () => {
 });
 
 test('sets times', async () => {
-    await dir.promises.setTimesAt('file', 1_234_567_890_123_456_789n, null, true);
-    assert.equal(dir.statAt('file', true).atimeNs, 1_234_567_890_123_456_789n);
+    await dir.promises.setTimesAt('file', PRECISE_TIME, null, true);
+    assert.equal(dir.statAt('file', true).atimeNs, PRECISE_TIME);
 
     await dir.promises.setTimes(1_000_000_000n, 2_000_000_000n);
     assert.equal(dir.stat().atimeNs, 1_000_000_000n);
@@ -265,4 +269,17 @@ test('an operation keeps the directory open when its handle is collected', { ski
     const pending = (await Dir.promises.open(host('sandbox'))).promises.readDir();
     globalThis.gc();
     assert.equal((await pending).length, 2);
+
+    // Windows cannot rename an open directory, so this waits until the collected handle is closed.
+    dir.close();
+    for (let attempt = 0; attempt < 100 && fs.existsSync(host('sandbox')); attempt++) {
+        globalThis.gc();
+        await setImmediate();
+        try {
+            fs.renameSync(host('sandbox'), host('released'));
+        } catch (error) {
+            assert.equal(error.code, 'EPERM');
+        }
+    }
+    assert.equal(fs.existsSync(host('released')), true);
 });

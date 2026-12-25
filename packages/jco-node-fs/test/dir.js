@@ -10,6 +10,9 @@ const { Dir } = require('..');
 
 const isWindows = process.platform === 'win32';
 
+/** A time to set. Windows stores times in units of 100 ns. */
+const PRECISE_TIME = isWindows ? 1_234_567_890_123_456_700n : 1_234_567_890_123_456_789n;
+
 /** A path leading outside of a directory is refused with this error. */
 const ESCAPE = { code: 'EPERM' };
 
@@ -195,13 +198,13 @@ test('renames and links between directory handles', () => {
 
 test('sets times with nanosecond precision and leaves omitted times unchanged', () => {
     const before = dir.statAt('file', true);
-    dir.setTimesAt('file', 1_234_567_890_123_456_789n, null, true);
+    dir.setTimesAt('file', PRECISE_TIME, null, true);
     const after = dir.statAt('file', true);
-    assert.equal(after.atimeNs, 1_234_567_890_123_456_789n);
+    assert.equal(after.atimeNs, PRECISE_TIME);
     assert.equal(after.mtimeNs, before.mtimeNs);
 
     dir.setTimesAt('file', null, 'now', true);
-    assert.equal(dir.statAt('file', true).atimeNs, 1_234_567_890_123_456_789n);
+    assert.equal(dir.statAt('file', true).atimeNs, PRECISE_TIME);
     assert.ok(dir.statAt('file', true).mtimeNs >= before.mtimeNs);
 
     dir.setTimes(1_000_000_000n, 2_000_000_000n);
@@ -297,7 +300,8 @@ test('refuses symlinks that lead outside, and does not follow them unasked', sym
 
     // Without following, the symlink itself is the object.
     assert.equal(dir.statAt('secret-link', false).type, 'symbolic-link');
-    assert.equal(dir.readlinkAt('secret-link'), '../outside/secret');
+    // Node.js stores the target with the host's separators.
+    assert.equal(dir.readlinkAt('secret-link'), path.normalize('../outside/secret'));
     assert.equal(dir.readlinkAt('absolute'), host('outside'));
     assert.throws(() => dir.openAt('secret-link', { read: true }), { code: 'ELOOP' });
     dir.unlinkAt('secret-link');
@@ -346,8 +350,8 @@ test('links a symlink itself, or its target when asked to follow', symlinks, () 
 });
 
 test('refuses a symlink loop', symlinks, () => {
-    fs.symlinkSync('loop-b', host('sandbox/loop-a'));
-    fs.symlinkSync('loop-a', host('sandbox/loop-b'));
+    fs.symlinkSync('loop-b', host('sandbox/loop-a'), 'dir');
+    fs.symlinkSync('loop-a', host('sandbox/loop-b'), 'dir');
     assert.throws(() => dir.statAt('loop-a', true), { code: 'ELOOP' });
     assert.throws(() => dir.openAt('loop-a/file', { read: true }), { code: 'ELOOP' });
 });

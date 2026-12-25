@@ -8,6 +8,7 @@
 //! Each operation has a synchronous binding, which runs on the calling thread,
 //! and an asynchronous one, which runs on libuv's thread pool.
 
+use std::borrow::Cow;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -473,12 +474,21 @@ fn open_at(dir: &Dir, path: &Path, options: &OpenAtOptions) -> io::Result<Either
     if options.dsync {
         open_options.dsync(true);
     }
-    if options.directory {
-        sys::require_directory(&mut open_options);
-    }
+    let path = if options.directory {
+        sys::require_directory(&mut open_options, path, options.follow)
+    } else {
+        Cow::Borrowed(path)
+    };
 
-    let file = dir.open_with(path, &open_options)?;
+    let file = dir.open_with(&path, &open_options)?;
     if file.metadata()?.is_dir() {
+        // Windows opens a directory for writing, POSIX hosts refuse to.
+        if options.write || options.create || options.truncate {
+            return Err(io::Error::new(
+                io::ErrorKind::IsADirectory,
+                "is a directory",
+            ));
+        }
         let dir = Dir::from_std_file(file.into_std());
         return Ok(Either::A(DirHandle::new(dir)));
     }
@@ -543,7 +553,12 @@ fn set_times_at(
 
 fn sync(dir: &Dir) -> io::Result<()> {
     // The handle itself may lack the access rights that a flush needs.
-    dir.open(Component::CurDir)?.sync_all()
+    match dir.open(Component::CurDir)?.sync_all() {
+        // Windows only flushes handles opened for writing. As for files, ignore
+        // that for POSIX compatibility.
+        Err(error) if cfg!(windows) && error.kind() == io::ErrorKind::PermissionDenied => Ok(()),
+        result => result,
+    }
 }
 
 fn read_dir(dir: &Dir) -> io::Result<Vec<DirEntryRaw>> {
@@ -649,8 +664,22 @@ mod sys {
     use super::*;
 
     /// Make the open fail on anything but a directory, with the host's own errors.
-    pub fn require_directory(options: &mut OpenOptions) {
+    ///
+    /// `cap-std` does not see `O_DIRECTORY` in custom flags. Where it resolves
+    /// symlinks itself, it would take the flag's `ENOTDIR` for a symlink as the
+    /// result instead of following it. A trailing slash has it require a
+    /// directory, but always follows a final symlink.
+    pub fn require_directory<'a>(
+        options: &mut OpenOptions,
+        path: &'a Path,
+        follow: bool,
+    ) -> Cow<'a, Path> {
+        // An empty path must stay empty, as `/` would be an absolute path.
+        if follow && !path.as_os_str().is_empty() {
+            return Cow::Owned(path.join(""));
+        }
         options.custom_flags(rustix::fs::OFlags::DIRECTORY.bits() as i32);
+        Cow::Borrowed(path)
     }
 
     /// Hand the file to Node.js, whose file descriptors are the host's.
@@ -688,7 +717,13 @@ mod sys {
     type OpenOsHandle = unsafe extern "C" fn(*mut c_void) -> c_int;
 
     /// The open is checked afterwards, as Windows has no `O_DIRECTORY`.
-    pub fn require_directory(_options: &mut OpenOptions) {}
+    pub fn require_directory<'a>(
+        _options: &mut OpenOptions,
+        path: &'a Path,
+        _follow: bool,
+    ) -> Cow<'a, Path> {
+        Cow::Borrowed(path)
+    }
 
     /// Hand the file to Node.js, whose file descriptors belong to its C runtime.
     ///
