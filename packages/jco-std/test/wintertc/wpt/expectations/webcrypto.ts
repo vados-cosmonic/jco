@@ -22052,7 +22052,7 @@ export default {
   },
   "sign_verify/ecdsa.https.any.js": {
     comment:
-      "engine: componentize-qjs has no structuredClone, which the test calls directly while the file loads (getInvalidTestVectors), so no subtest runs",
+      "engine: componentize-qjs has no structuredClone, which the test calls directly while the file loads (getInvalidTestVectors), so no subtest runs; its keys are also spki and pkcs8, which are not implemented. unit/subtle-crypto.ts has the same invalid signatures",
     expectedFailures: ["[harness status]"],
   },
   "sign_verify/eddsa_curve25519.https.any.js": {
