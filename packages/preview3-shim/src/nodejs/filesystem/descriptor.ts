@@ -827,10 +827,7 @@ class Descriptor {
       throw FSError.from(err);
     }
 
-    const desc = descriptorCreate(
-      typeof opened === "number" ? new OpenFile(opened) : opened,
-      mode,
-    );
+    const desc = descriptorCreate(typeof opened === "number" ? new OpenFile(opened) : opened, mode);
     desc.#preopens = this.#preopens;
     return desc;
   }
