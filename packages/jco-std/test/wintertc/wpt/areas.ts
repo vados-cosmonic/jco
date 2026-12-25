@@ -126,6 +126,8 @@ export const AREAS: WptArea[] = [
   {
     name: "webcrypto",
     root: "WebCryptoAPI",
+    // A separate draft, which WinterTC doesn't include.
+    exclude: ["modern-algos"],
     requires: ["crypto", "Crypto", "SubtleCrypto", "CryptoKey"],
     expectations: webcrypto,
   },
